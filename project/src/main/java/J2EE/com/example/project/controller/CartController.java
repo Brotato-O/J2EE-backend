@@ -16,7 +16,6 @@ import J2EE.com.example.project.service.CartService;
 @RestController
 @RequestMapping("/api/v1/carts")
 @RequiredArgsConstructor
-@PreAuthorize("hasRole('User')")
 public class CartController {
 
     private final CartService cartService;

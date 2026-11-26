@@ -35,7 +35,6 @@ public class ProductController {
 
     // Admin, Nhân Viên, Nhân Viên Kho: xem danh sách
     @GetMapping
-    @PreAuthorize("hasAnyRole('Admin', 'Nhân Viên', 'Nhân Viên Kho')")
     public ResponseEntity<ApiResponse<PageResponse<ProductResponse>>> getAll(
             @ParameterObject Pageable pageable) {
         return ResponseEntity.ok(ApiResponse.success(SuccessCode.LIST_RETRIEVED,
@@ -44,7 +43,6 @@ public class ProductController {
 
     // Admin, Nhân Viên, Nhân Viên Kho: xem chi tiết
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyRole('Admin', 'Nhân Viên', 'Nhân Viên Kho')")
     public ResponseEntity<ApiResponse<ProductResponse>> getById(@PathVariable Integer id) {
         return ResponseEntity.ok(ApiResponse.success(SuccessCode.RESOURCE_RETRIEVED,
                 productService.getById(id)));
