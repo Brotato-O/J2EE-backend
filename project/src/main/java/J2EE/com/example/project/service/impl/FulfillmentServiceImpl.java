@@ -74,11 +74,13 @@ public class FulfillmentServiceImpl implements FulfillmentService {
             return toResponse(existing);
         }
         FulfillmentStatus currentStatus = FulfillmentStatus.fromValue(order.getStatus());
-        if (currentStatus != FulfillmentStatus.CONFIRMED) {
+        if (currentStatus != FulfillmentStatus.CONFIRMED && currentStatus != FulfillmentStatus.PACKING) {
             throw new AppException(ErrorCode.INVALID_ORDER_TRANSITION);
         }
-        if (!lifecycleService.tryTransition(order, FulfillmentStatus.PACKING, "Shipment creation requested")) {
-            throw new AppException(ErrorCode.INVALID_ORDER_TRANSITION);
+        if (currentStatus == FulfillmentStatus.CONFIRMED) {
+            if (!lifecycleService.tryTransition(order, FulfillmentStatus.PACKING, "Shipment creation requested")) {
+                throw new AppException(ErrorCode.INVALID_ORDER_TRANSITION);
+            }
         }
 
         Shipment shipment = existing == null
