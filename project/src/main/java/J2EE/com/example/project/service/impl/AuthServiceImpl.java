@@ -38,8 +38,13 @@ public class AuthServiceImpl implements AuthService {
         @Transactional
         public LoginResponse register(RegisterRequest request) {
 
+                String normalizedEmail = request.getEmail().trim();
+                String normalizedName = request.getName().trim();
+                String normalizedPhone = request.getPhone() == null ? "" : request.getPhone().trim();
+                String normalizedAddress = request.getAddress() == null ? "" : request.getAddress().trim();
+
                 // 1. Kiểm tra email đã tồn tại
-                if (khachHangRepository.existsByEmail(request.getEmail())) {
+                if (khachHangRepository.existsByEmail(normalizedEmail)) {
 
                         throw new AppException(
                                         ErrorCode.EMAIL_ALREADY_EXISTS);
@@ -52,13 +57,13 @@ public class AuthServiceImpl implements AuthService {
 
                 // 3. Tạo user
                 KhachHang user = KhachHang.builder()
-                                .name(request.getName())
+                                .name(normalizedName)
                                 .password(
                                                 passwordEncoder.encode(
                                                                 request.getPassword()))
-                                .email(request.getEmail())
-                                .phone(request.getPhone())
-                                .address(request.getAddress())
+                                .email(normalizedEmail)
+                                .phone(normalizedPhone)
+                                .address(normalizedAddress)
 
                                 // 0 = hoạt động
                                 .status(0)
