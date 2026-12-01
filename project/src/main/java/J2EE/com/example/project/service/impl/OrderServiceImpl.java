@@ -96,9 +96,10 @@ public class OrderServiceImpl implements OrderService {
                     .totalPrice(cartItem.getTotalPrice().intValue())
                     .build();
             orderDetailRepository.save(detail);
-            // Trừ tồn kho
+            // Trừ tồn kho biến thể và đồng bộ tồn kho tổng của sản phẩm
             variant.setStockQuantity(currentStock - cartItem.getQuantity());
             proChitietRepository.save(variant);
+            proChitietRepository.syncProductStock(variant.getProduct().getId());
         }
         // 5. Xóa toàn bộ giỏ hàng
         cartItemRepository.deleteAllByCartId(cart.getId());
@@ -157,6 +158,7 @@ public class OrderServiceImpl implements OrderService {
                                 + detail.getQuantity();
                         variant.setStockQuantity(newStock);
                         proChitietRepository.save(variant);
+                        proChitietRepository.syncProductStock(detail.getProduct().getId());
                     });
         }
         Order cancelledOrder = lifecycleService.transition(
@@ -215,6 +217,7 @@ public class OrderServiceImpl implements OrderService {
                                     + detail.getQuantity();
                             variant.setStockQuantity(newStock);
                             proChitietRepository.save(variant);
+                            proChitietRepository.syncProductStock(detail.getProduct().getId());
                         });
             }
         }

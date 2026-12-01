@@ -208,6 +208,7 @@ public class FulfillmentServiceImpl implements FulfillmentService {
                                 + detail.getQuantity();
                         variant.setStockQuantity(restoredStock);
                         proChitietRepository.save(variant);
+                        proChitietRepository.syncProductStock(detail.getProduct().getId());
                     });
         });
     }
