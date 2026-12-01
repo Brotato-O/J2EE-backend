@@ -9,6 +9,7 @@ public interface PaymentService {
     PaymentQrResponse createOrGetPayment(Integer orderId);
     void reconcile(PaymentNotificationRequest request);
     PaymentQrResponse createGatewayPayment(Integer orderId, PaymentProviderType provider);
+    PaymentQrResponse confirmPayment(Integer orderId);
     void reconcileGateway(PaymentProviderType provider, PaymentNotificationRequest request);
     void reconcileVnpay(Map<String, String> parameters);
     Map<String, String> handleVnpayIpn(Map<String, String> parameters);

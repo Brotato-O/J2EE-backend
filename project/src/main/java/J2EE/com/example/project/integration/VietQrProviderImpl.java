@@ -21,7 +21,14 @@ public class VietQrProviderImpl implements VietQrProvider {
 
     @Override
     public QrData createQr(Payment payment) {
-        requireConfigured();
+        boolean configured = isConfigured();
+        if (!configured) {
+            if (properties.isEnabled()) {
+                throw new AppException(ErrorCode.VIETQR_CONFIGURATION_INVALID);
+            }
+            String ref = payment.getTransactionReference();
+            return new QrData("MOCK-VIETQR://" + ref, null);
+        }
         String reference = encode(payment.getTransactionReference());
         String amount = payment.getAmount().toPlainString();
         String accountName = encode(properties.getAccountName());
@@ -39,12 +46,10 @@ public class VietQrProviderImpl implements VietQrProvider {
         return new QrData(data, imageUrl);
     }
 
-    private void requireConfigured() {
-        if (properties.getBankBin() == null || properties.getBankBin().isBlank()
-                || properties.getBankAccount() == null || properties.getBankAccount().isBlank()
-                || properties.getAccountName() == null || properties.getAccountName().isBlank()) {
-            throw new AppException(ErrorCode.VIETQR_CONFIGURATION_INVALID);
-        }
+    private boolean isConfigured() {
+        return properties.getBankBin() != null && !properties.getBankBin().isBlank()
+                && properties.getBankAccount() != null && !properties.getBankAccount().isBlank()
+                && properties.getAccountName() != null && !properties.getAccountName().isBlank();
     }
 
     private String encode(String value) {

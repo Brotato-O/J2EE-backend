@@ -13,6 +13,8 @@ import java.util.UUID;
 import java.util.List;
 
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,8 +24,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import J2EE.com.example.project.configuration.VietQrProperties;
 import J2EE.com.example.project.dto.request.PaymentNotificationRequest;
 import J2EE.com.example.project.dto.response.PaymentQrResponse;
+import J2EE.com.example.project.entity.KhachHang;
 import J2EE.com.example.project.entity.Order;
 import J2EE.com.example.project.entity.Payment;
+import J2EE.com.example.project.enums.PaymentMethod;
 import J2EE.com.example.project.enums.PaymentStatus;
 import J2EE.com.example.project.enums.PaymentProviderType;
 import J2EE.com.example.project.entity.PaymentTransaction;
@@ -33,16 +37,20 @@ import J2EE.com.example.project.integration.QrData;
 import J2EE.com.example.project.integration.VietQrProvider;
 import J2EE.com.example.project.integration.OnlinePaymentProvider;
 import J2EE.com.example.project.integration.PaymentInitiation;
+import J2EE.com.example.project.repository.KhachHangRepository;
 import J2EE.com.example.project.repository.OrderRepository;
 import J2EE.com.example.project.repository.PaymentRepository;
 import J2EE.com.example.project.repository.PaymentTransactionRepository;
 import J2EE.com.example.project.repository.PaymentWebhookEventRepository;
+import J2EE.com.example.project.service.FulfillmentService;
 import J2EE.com.example.project.service.OrderLifecycleService;
 import J2EE.com.example.project.service.PaymentService;
 import J2EE.com.example.project.exception.AppException;
 import J2EE.com.example.project.exception.ErrorCode;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PaymentServiceImpl implements PaymentService {
@@ -56,6 +64,8 @@ public class PaymentServiceImpl implements PaymentService {
     private final java.util.List<OnlinePaymentProvider> onlinePaymentProviders;
     private final VietQrProperties properties;
     private final ObjectMapper objectMapper;
+    private final FulfillmentService fulfillmentService;
+    private final KhachHangRepository khachHangRepository;
 
     @Override
     @Transactional
@@ -155,11 +165,95 @@ public class PaymentServiceImpl implements PaymentService {
                 .build();
         transactionRepository.save(transaction);
         payment.setStatus(PaymentStatus.SUCCESS);
-        paymentRepository.save(payment);
+        paymentRepository.saveAndFlush(payment);
         lifecycleService.tryTransition(payment.getOrder(), FulfillmentStatus.CONFIRMED,
                 providerName + " payment reconciled");
         event.setProcessed(true);
         event.setProcessedAt(Instant.now());
+        triggerAutoFulfillment(order.getId());
+    }
+
+    private void triggerAutoFulfillment(Integer orderId) {
+        if (fulfillmentService == null) {
+            return;
+        }
+        try {
+            fulfillmentService.createShipment(orderId);
+        } catch (Exception ex) {
+            log.warn("Auto-create GHN shipment skipped for order {}: {}", orderId, ex.getMessage());
+        }
+    }
+
+    @Override
+    @Transactional
+    public PaymentQrResponse confirmPayment(Integer orderId) {
+        KhachHang customer = getCurrentCustomer();
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+        if (order.getKhachHang() == null || !Objects.equals(order.getKhachHang().getId(), customer.getId())) {
+            throw new AppException(ErrorCode.ACCESS_DENIED);
+        }
+
+        Payment payment = findCurrentPayment(orderId);
+        if (payment == null) {
+            PaymentProviderType provider = resolveProvider(order.getPaymentMethod());
+            if (provider == PaymentProviderType.VIETQR) {
+                createOrGetPayment(orderId);
+            } else {
+                createGatewayPayment(orderId, provider);
+            }
+            payment = findCurrentPayment(orderId);
+        }
+
+        if (payment == null) {
+            throw new AppException(ErrorCode.TRANSACTION_NOT_FOUND);
+        }
+
+        if (payment.getStatus() != PaymentStatus.SUCCESS) {
+            String txId = "CONF-" + orderId + "-"
+                    + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            PaymentNotificationRequest notification = new PaymentNotificationRequest();
+            notification.setNotificationId("NOTIF-" + txId);
+            notification.setTransactionId(txId);
+            notification.setTransactionReference(payment.getTransactionReference());
+            notification.setAmount(payment.getAmount());
+            notification.setReceivingAccount(payment.getReceivingAccount());
+            notification.setTransactionTime(Instant.now());
+            notification.setProviderStatus("00");
+            reconcileInternal(notification, payment.getProvider().name());
+        }
+
+        return PaymentQrResponse.builder()
+                .paymentId(payment.getId())
+                .orderId(orderId)
+                .transactionReference(payment.getTransactionReference())
+                .providerTransactionReference(payment.getProviderTransactionReference())
+                .providerTransactionNo(payment.getProviderTransactionNo())
+                .amount(payment.getAmount())
+                .status(payment.getStatus())
+                .expiresAt(payment.getExpiresAt())
+                .provider(payment.getProvider().name())
+                .build();
+    }
+
+    private PaymentProviderType resolveProvider(PaymentMethod method) {
+        if (method == PaymentMethod.VNPAY) {
+            return PaymentProviderType.VNPAY;
+        }
+        if (method == PaymentMethod.MOMO) {
+            return PaymentProviderType.MOMO;
+        }
+        return PaymentProviderType.VIETQR;
+    }
+
+    private KhachHang getCurrentCustomer() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()
+                || "anonymousUser".equals(auth.getPrincipal())) {
+            throw new AppException(ErrorCode.AUTHENTICATION_REQUIRED);
+        }
+        return khachHangRepository.findByEmail(auth.getName())
+                .orElseThrow(() -> new AppException(ErrorCode.CUSTOMER_NOT_FOUND));
     }
 
     @Override
@@ -369,7 +463,8 @@ public class PaymentServiceImpl implements PaymentService {
             payload.put("transactionReference", request.getTransactionReference());
             payload.put("amount", request.getAmount());
             payload.put("receivingAccount", request.getReceivingAccount());
-            payload.put("transactionTime", request.getTransactionTime());
+            payload.put("transactionTime",
+                    request.getTransactionTime() == null ? null : request.getTransactionTime().toString());
             return objectMapper.writeValueAsString(payload);
         } catch (JsonProcessingException exception) {
             throw new AppException(ErrorCode.PAYMENT_SERIALIZATION_FAILED, exception);
