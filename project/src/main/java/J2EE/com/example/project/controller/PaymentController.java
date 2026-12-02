@@ -2,12 +2,15 @@
 package J2EE.com.example.project.controller;
 
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.util.MultiValueMap;
 import org.springframework.security.access.prepost.PreAuthorize;
+import java.net.URI;
 import java.util.Map;
 
+import J2EE.com.example.project.dto.request.OrderRequest;
 import J2EE.com.example.project.dto.request.PaymentNotificationRequest;
 import J2EE.com.example.project.dto.response.PaymentQrResponse;
 import J2EE.com.example.project.service.PaymentService;
@@ -84,11 +87,30 @@ public class PaymentController {
                                 paymentService.handleVnpayIpn(parameters.toSingleValueMap()));
         }
 
+        @PostMapping("/vnpay/initiate")
+        @PreAuthorize("hasRole('User')")
+        public ResponseEntity<PaymentQrResponse> initiateVnpayCheckout(
+                        @Valid @RequestBody OrderRequest request) {
+                log.info("Initiating VNPay checkout without creating order yet");
+                return ResponseEntity.ok(paymentService.initiateVnpayCheckout(request));
+        }
+
+        @PostMapping("/checkout/confirm")
+        @PreAuthorize("hasRole('User')")
+        public ResponseEntity<PaymentQrResponse> checkoutAndConfirm(
+                        @Valid @RequestBody OrderRequest request) {
+                log.info("Executing atomic checkout & payment confirmation for {}", request.getPaymentMethod());
+                return ResponseEntity.ok(paymentService.checkoutAndConfirm(request));
+        }
+
         @GetMapping("/vnpay/return")
-        public ResponseEntity<Map<String, String>> vnpayReturn(
+        public ResponseEntity<Void> vnpayReturn(
                         @RequestParam MultiValueMap<String, String> parameters) {
-                return ResponseEntity.ok(
-                                paymentService.handleVnpayIpn(parameters.toSingleValueMap()));
+                String redirectUrl = paymentService.handleVnpayReturnRedirect(
+                                parameters.toSingleValueMap());
+                return ResponseEntity.status(HttpStatus.FOUND)
+                                .location(URI.create(redirectUrl))
+                                .build();
         }
 
 }

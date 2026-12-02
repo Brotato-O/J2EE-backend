@@ -1,6 +1,7 @@
 package J2EE.com.example.project.service.impl;
 
 import java.math.BigDecimal;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -11,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.core.Authentication;
@@ -22,11 +24,16 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import J2EE.com.example.project.configuration.VietQrProperties;
+import J2EE.com.example.project.dto.request.OrderRequest;
 import J2EE.com.example.project.dto.request.PaymentNotificationRequest;
+import J2EE.com.example.project.dto.response.OrderResponse;
 import J2EE.com.example.project.dto.response.PaymentQrResponse;
+import J2EE.com.example.project.entity.Cart;
+import J2EE.com.example.project.entity.CartItem;
 import J2EE.com.example.project.entity.KhachHang;
 import J2EE.com.example.project.entity.Order;
 import J2EE.com.example.project.entity.Payment;
+import J2EE.com.example.project.entity.ProChitiet;
 import J2EE.com.example.project.enums.PaymentMethod;
 import J2EE.com.example.project.enums.PaymentStatus;
 import J2EE.com.example.project.enums.PaymentProviderType;
@@ -37,6 +44,8 @@ import J2EE.com.example.project.integration.QrData;
 import J2EE.com.example.project.integration.VietQrProvider;
 import J2EE.com.example.project.integration.OnlinePaymentProvider;
 import J2EE.com.example.project.integration.PaymentInitiation;
+import J2EE.com.example.project.repository.CartItemRepository;
+import J2EE.com.example.project.repository.CartRepository;
 import J2EE.com.example.project.repository.KhachHangRepository;
 import J2EE.com.example.project.repository.OrderRepository;
 import J2EE.com.example.project.repository.PaymentRepository;
@@ -44,6 +53,7 @@ import J2EE.com.example.project.repository.PaymentTransactionRepository;
 import J2EE.com.example.project.repository.PaymentWebhookEventRepository;
 import J2EE.com.example.project.service.FulfillmentService;
 import J2EE.com.example.project.service.OrderLifecycleService;
+import J2EE.com.example.project.service.OrderService;
 import J2EE.com.example.project.service.PaymentService;
 import J2EE.com.example.project.exception.AppException;
 import J2EE.com.example.project.exception.ErrorCode;
@@ -66,6 +76,163 @@ public class PaymentServiceImpl implements PaymentService {
     private final ObjectMapper objectMapper;
     private final FulfillmentService fulfillmentService;
     private final KhachHangRepository khachHangRepository;
+    private final CartRepository cartRepository;
+    private final CartItemRepository cartItemRepository;
+    private final OrderService orderService;
+
+    private static final String FRONTEND_BASE_URL = "http://localhost:5173";
+    private final Map<String, PendingVnpayCheckout> pendingVnpayCheckouts = new ConcurrentHashMap<>();
+
+    private record PendingVnpayCheckout(
+            Integer customerId,
+            OrderRequest orderRequest,
+            BigDecimal amount,
+            Instant expiresAt) {
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PaymentQrResponse initiateVnpayCheckout(OrderRequest request) {
+        KhachHang customer = getCurrentCustomer();
+        Cart cart = cartRepository.findByUserId(customer.getId())
+                .orElseThrow(() -> new AppException(ErrorCode.CART_NOT_FOUND));
+        List<CartItem> cartItems = cartItemRepository.findAllByCartId(cart.getId());
+        if (cartItems.isEmpty()) {
+            throw new AppException(ErrorCode.CART_EMPTY);
+        }
+        int totalPrice = 0;
+        for (CartItem cartItem : cartItems) {
+            ProChitiet variant = cartItem.getVariant();
+            int currentStock = variant.getStockQuantity() == null ? 0 : variant.getStockQuantity();
+            if (cartItem.getQuantity() > currentStock) {
+                throw new AppException(ErrorCode.STOCK_EXCEEDED);
+            }
+            totalPrice += cartItem.getTotalPrice().intValue();
+        }
+        BigDecimal amount = BigDecimal.valueOf(totalPrice);
+        if (amount.signum() <= 0) {
+            throw new AppException(ErrorCode.PAYMENT_AMOUNT_INVALID);
+        }
+
+        String txnRef = "VNP-" + customer.getId() + "-"
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
+        Instant expiresAt = Instant.now().plus(Duration.ofMinutes(15));
+
+        OrderRequest snapshot = new OrderRequest();
+        snapshot.setAddress(request.getAddress());
+        snapshot.setRecipientProvince(request.getRecipientProvince());
+        snapshot.setRecipientDistrict(request.getRecipientDistrict());
+        snapshot.setRecipientWard(request.getRecipientWard());
+        snapshot.setPaymentMethod(PaymentMethod.VNPAY);
+
+        // Chưa tạo Order trong DB, chưa trừ tồn kho và chưa xóa giỏ hàng
+        Payment tempPayment = Payment.builder()
+                .order(Order.builder().id(0).build())
+                .transactionReference(txnRef)
+                .amount(amount)
+                .provider(PaymentProviderType.VNPAY)
+                .status(PaymentStatus.PENDING)
+                .expiresAt(expiresAt)
+                .build();
+
+        OnlinePaymentProvider gateway = findGateway(PaymentProviderType.VNPAY);
+        PaymentInitiation initiation = gateway.initiate(tempPayment);
+
+        if (initiation.paymentUrl() != null && initiation.paymentUrl().startsWith("http")) {
+            pendingVnpayCheckouts.put(txnRef, new PendingVnpayCheckout(
+                    customer.getId(), snapshot, amount, expiresAt));
+        }
+
+        return PaymentQrResponse.builder()
+                .transactionReference(txnRef)
+                .amount(amount)
+                .status(PaymentStatus.PENDING)
+                .expiresAt(expiresAt)
+                .paymentUrl(initiation.paymentUrl())
+                .provider(PaymentProviderType.VNPAY.name())
+                .build();
+    }
+
+    @Override
+    @Transactional
+    public PaymentQrResponse checkoutAndConfirm(OrderRequest request) {
+        // Tạo đơn hàng + thanh toán + đối soát trong cùng 1 transaction:
+        // nếu bất kỳ bước nào lỗi, toàn bộ DB (orders, stock, cart) sẽ rollback hoàn toàn.
+        OrderResponse order = orderService.placeOrder(request);
+        PaymentProviderType provider = resolveProvider(request.getPaymentMethod());
+        if (provider == PaymentProviderType.VIETQR) {
+            createOrGetPayment(order.getOrderId());
+        } else {
+            createGatewayPayment(order.getOrderId(), provider);
+        }
+        return confirmPayment(order.getOrderId());
+    }
+
+    @Override
+    @Transactional
+    public String handleVnpayReturnRedirect(Map<String, String> parameters) {
+        String txnRef = parameters.getOrDefault("vnp_TxnRef", "");
+        String responseCode = parameters.getOrDefault("vnp_ResponseCode", "");
+        PendingVnpayCheckout pending = pendingVnpayCheckouts.remove(txnRef);
+
+        if (pending != null) {
+            OnlinePaymentProvider gateway = findGateway(PaymentProviderType.VNPAY);
+            Map<String, Object> payload = new HashMap<>(parameters);
+            boolean validAndSuccess = gateway.verifyProviderCallback(payload)
+                    && gateway.isSuccessfulCallback(payload)
+                    && pending.expiresAt().isAfter(Instant.now());
+
+            if (!validAndSuccess) {
+                // Hủy hoặc thất bại trên VNPay -> KHÔNG tạo order, giữ nguyên giỏ hàng
+                String reason = "24".equals(responseCode) ? "cancelled" : "failed";
+                return FRONTEND_BASE_URL + "/cart?paymentError=" + reason;
+            }
+
+            try {
+                OrderResponse createdOrder = orderService.placeOrderForCustomer(
+                        pending.customerId(), pending.orderRequest());
+                Order order = orderRepository.findByIdForUpdate(createdOrder.getOrderId())
+                        .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+
+                Payment payment = Payment.builder()
+                        .order(order)
+                        .transactionReference(txnRef)
+                        .amount(pending.amount())
+                        .receivingAccount(null)
+                        .provider(PaymentProviderType.VNPAY)
+                        .status(PaymentStatus.PENDING)
+                        .expiresAt(pending.expiresAt())
+                        .build();
+                paymentRepository.saveAndFlush(payment);
+
+                reconcileInternal(gateway.normalizeCallback(payload), PaymentProviderType.VNPAY.name());
+
+                String transactionNo = parameters.getOrDefault("vnp_TransactionNo", "");
+                String bankCode = parameters.getOrDefault("vnp_BankCode", "VNPay");
+                return FRONTEND_BASE_URL + "/payment/result?vnp_status=success"
+                        + "&orderId=" + createdOrder.getOrderId()
+                        + "&txnRef=" + urlEncode(txnRef)
+                        + "&amount=" + createdOrder.getTotalPrice()
+                        + "&transactionNo=" + urlEncode(transactionNo)
+                        + "&bankCode=" + urlEncode(bankCode);
+            } catch (Exception ex) {
+                log.error("Failed to finalize VNPay checkout for txnRef={}", txnRef, ex);
+                return FRONTEND_BASE_URL + "/cart?paymentError=failed";
+            }
+        }
+
+        // Fallback cho giao dịch kiểu cũ (nếu có)
+        Map<String, String> ipnResult = handleVnpayIpn(parameters);
+        if ("00".equals(ipnResult.get("RspCode")) || "02".equals(ipnResult.get("RspCode"))) {
+            return FRONTEND_BASE_URL + "/payment/result?vnp_status=success&txnRef=" + urlEncode(txnRef);
+        }
+        String reason = "24".equals(responseCode) ? "cancelled" : "failed";
+        return FRONTEND_BASE_URL + "/cart?paymentError=" + reason;
+    }
+
+    private String urlEncode(String value) {
+        return URLEncoder.encode(value == null ? "" : value, StandardCharsets.UTF_8);
+    }
 
     @Override
     @Transactional

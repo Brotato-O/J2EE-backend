@@ -51,6 +51,13 @@ public class OrderServiceImpl implements OrderService {
     @Override
     public OrderResponse placeOrder(OrderRequest request) {
         KhachHang khachHang = getCurrentCustomer();
+        return placeOrderForCustomer(khachHang.getId(), request);
+    }
+
+    @Override
+    public OrderResponse placeOrderForCustomer(Integer customerId, OrderRequest request) {
+        KhachHang khachHang = khachHangRepository.findById(customerId)
+                .orElseThrow(() -> new AppException(ErrorCode.CUSTOMER_NOT_FOUND));
         // 1. Lấy giỏ hàng của khách hàng
         Cart cart = cartRepository.findByUserId(khachHang.getId())
                 .orElseThrow(() -> new AppException(ErrorCode.CART_NOT_FOUND));

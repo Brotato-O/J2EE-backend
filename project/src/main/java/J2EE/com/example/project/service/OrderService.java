@@ -17,6 +17,8 @@ public interface OrderService {
      */
     OrderResponse placeOrder(OrderRequest request);
 
+    OrderResponse placeOrderForCustomer(Integer customerId, OrderRequest request);
+
     /**
      * Lấy danh sách đơn hàng của khách hàng đang đăng nhập.
      */
