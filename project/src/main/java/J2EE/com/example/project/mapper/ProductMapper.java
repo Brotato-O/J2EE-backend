@@ -3,12 +3,13 @@ package J2EE.com.example.project.mapper;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 
+import J2EE.com.example.project.ImageUrlBuilder;
 import J2EE.com.example.project.dto.request.ProductCreationRequest;
 import J2EE.com.example.project.dto.request.ProductUpdateRequest;
 import J2EE.com.example.project.dto.response.ProductResponse;
 import J2EE.com.example.project.entity.Product;
 
-@Mapper(componentModel = "spring", uses = VariantMapper.class)
+@Mapper(componentModel = "spring", uses = { VariantMapper.class, ImageUrlBuilder.class })
 public interface ProductMapper {
 
     @Mapping(target = "brandId", source = "brand.id")
@@ -18,6 +19,7 @@ public interface ProductMapper {
     @Mapping(target = "supplierId", source = "supplier.id")
     @Mapping(target = "supplierName", source = "supplier.name")
     @Mapping(target = "variants", source = "variants")
+    @Mapping(target = "image", source = "image", qualifiedByName = "toImageUrl")
     ProductResponse toResponse(Product entity);
 
     @Mapping(target = "id", ignore = true)
