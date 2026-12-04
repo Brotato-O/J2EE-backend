@@ -4,6 +4,8 @@ import java.time.Instant;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 @Entity
 @Table(name = "payment_webhook_events", uniqueConstraints = @UniqueConstraint(
@@ -26,6 +28,7 @@ public class PaymentWebhookEvent {
     @Column(name = "notification_id", nullable = false, length = 150)
     private String notificationId;
 
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(nullable = false, columnDefinition = "JSON")
     private String payload;
 

@@ -5,6 +5,8 @@ import java.time.Instant;
 
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import J2EE.com.example.project.enums.PaymentProviderType;
 
 @Entity
@@ -41,6 +43,7 @@ public class PaymentTransaction {
     @Column(name = "transaction_time")
     private Instant transactionTime;
 
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(nullable = false, columnDefinition = "JSON")
     private String payload;
 
