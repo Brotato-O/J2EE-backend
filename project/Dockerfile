@@ -8,7 +8,7 @@ RUN mvn dependency:go-offline -B
 
 # Copy source and build JAR
 COPY src ./src
-RUN mvn clean package -DskipTests -B
+RUN mvn clean package -Dmaven.test.skip=true -B
 
 # Stage 2: Lightweight JRE 21 runtime
 FROM eclipse-temurin:21-jre-alpine

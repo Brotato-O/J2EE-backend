@@ -14,6 +14,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -28,6 +29,8 @@ import J2EE.com.example.project.enums.PaymentMethod;
 import J2EE.com.example.project.enums.PaymentProviderType;
 import J2EE.com.example.project.enums.PaymentStatus;
 import J2EE.com.example.project.integration.MockVietQrProvider;
+import J2EE.com.example.project.repository.CartItemRepository;
+import J2EE.com.example.project.repository.CartRepository;
 import J2EE.com.example.project.repository.KhachHangRepository;
 import J2EE.com.example.project.repository.OrderRepository;
 import J2EE.com.example.project.repository.PaymentRepository;
@@ -35,6 +38,7 @@ import J2EE.com.example.project.repository.PaymentTransactionRepository;
 import J2EE.com.example.project.repository.PaymentWebhookEventRepository;
 import J2EE.com.example.project.service.FulfillmentService;
 import J2EE.com.example.project.service.OrderLifecycleService;
+import J2EE.com.example.project.service.OrderService;
 import J2EE.com.example.project.service.impl.PaymentServiceImpl;
 
 class PaymentServiceImplTest {
@@ -58,7 +62,9 @@ class PaymentServiceImplTest {
         PaymentServiceImpl service = new PaymentServiceImpl(
                 orders, payments, transactions, events, lifecycle,
                 new MockVietQrProvider(), List.of(), properties, new ObjectMapper(),
-                fulfillmentService, khachHangRepository);
+                fulfillmentService, khachHangRepository,
+                mock(CartRepository.class), mock(CartItemRepository.class),
+                mock(OrderService.class), mock(TransactionTemplate.class));
 
         Payment payment = Payment.builder()
                 .order(Order.builder().id(1).build())
@@ -98,7 +104,9 @@ class PaymentServiceImplTest {
         PaymentServiceImpl service = new PaymentServiceImpl(
                 orders, payments, transactions, events, lifecycle,
                 new MockVietQrProvider(), List.of(), properties, new ObjectMapper(),
-                fulfillmentService, khachHangRepository);
+                fulfillmentService, khachHangRepository,
+                mock(CartRepository.class), mock(CartItemRepository.class),
+                mock(OrderService.class), mock(TransactionTemplate.class));
 
         Order order = Order.builder().id(10).status("NEW").paymentMethod(PaymentMethod.VIETQR).build();
         Payment payment = Payment.builder()
@@ -151,7 +159,9 @@ class PaymentServiceImplTest {
         PaymentServiceImpl service = new PaymentServiceImpl(
                 orders, payments, transactions, events, lifecycle,
                 new MockVietQrProvider(), List.of(), properties, new ObjectMapper(),
-                fulfillmentService, khachHangRepository);
+                fulfillmentService, khachHangRepository,
+                mock(CartRepository.class), mock(CartItemRepository.class),
+                mock(OrderService.class), mock(TransactionTemplate.class));
 
         KhachHang customer = KhachHang.builder().id(4).email("user@gmail.com").build();
         Order order = Order.builder()
