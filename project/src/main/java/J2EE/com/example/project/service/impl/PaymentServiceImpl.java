@@ -19,6 +19,9 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -79,20 +82,22 @@ public class PaymentServiceImpl implements PaymentService {
     private final CartRepository cartRepository;
     private final CartItemRepository cartItemRepository;
     private final OrderService orderService;
+    private final TransactionTemplate transactionTemplate;
 
-    private static final String FRONTEND_BASE_URL = "http://localhost:5173";
+    private static final String DEFAULT_FRONTEND_URL = "http://localhost:5173";
     private final Map<String, PendingVnpayCheckout> pendingVnpayCheckouts = new ConcurrentHashMap<>();
 
     private record PendingVnpayCheckout(
             Integer customerId,
             OrderRequest orderRequest,
             BigDecimal amount,
-            Instant expiresAt) {
+            Instant expiresAt,
+            String frontendOrigin) {
     }
 
     @Override
     @Transactional(readOnly = true)
-    public PaymentQrResponse initiateVnpayCheckout(OrderRequest request) {
+    public PaymentQrResponse initiateVnpayCheckout(OrderRequest request, String frontendOrigin) {
         KhachHang customer = getCurrentCustomer();
         Cart cart = cartRepository.findByUserId(customer.getId())
                 .orElseThrow(() -> new AppException(ErrorCode.CART_NOT_FOUND));
@@ -138,9 +143,13 @@ public class PaymentServiceImpl implements PaymentService {
         OnlinePaymentProvider gateway = findGateway(PaymentProviderType.VNPAY);
         PaymentInitiation initiation = gateway.initiate(tempPayment);
 
+        String safeOrigin = (frontendOrigin != null && frontendOrigin.startsWith("http"))
+                ? frontendOrigin.replaceAll("/+$", "")
+                : DEFAULT_FRONTEND_URL;
+
         if (initiation.paymentUrl() != null && initiation.paymentUrl().startsWith("http")) {
             pendingVnpayCheckouts.put(txnRef, new PendingVnpayCheckout(
-                    customer.getId(), snapshot, amount, expiresAt));
+                    customer.getId(), snapshot, amount, expiresAt, safeOrigin));
         }
 
         return PaymentQrResponse.builder()
@@ -169,65 +178,95 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
-    @Transactional
     public String handleVnpayReturnRedirect(Map<String, String> parameters) {
         String txnRef = parameters.getOrDefault("vnp_TxnRef", "");
         String responseCode = parameters.getOrDefault("vnp_ResponseCode", "");
+        String transactionStatus = parameters.getOrDefault("vnp_TransactionStatus", "");
+        log.info("VNPay return received: txnRef={}, responseCode={}, transactionStatus={}, keys={}",
+                txnRef, responseCode, transactionStatus, parameters.keySet());
+
         PendingVnpayCheckout pending = pendingVnpayCheckouts.remove(txnRef);
 
         if (pending != null) {
+            String frontendBase = pending.frontendOrigin();
             OnlinePaymentProvider gateway = findGateway(PaymentProviderType.VNPAY);
             Map<String, Object> payload = new HashMap<>(parameters);
-            boolean validAndSuccess = gateway.verifyProviderCallback(payload)
-                    && gateway.isSuccessfulCallback(payload)
-                    && pending.expiresAt().isAfter(Instant.now());
+            boolean sigValid = gateway.verifyProviderCallback(payload);
+            boolean callbackSuccess = gateway.isSuccessfulCallback(payload);
+            boolean notExpired = pending.expiresAt().isAfter(Instant.now());
 
-            if (!validAndSuccess) {
+            log.info("VNPay return validation for txnRef={}: sigValid={}, callbackSuccess={}, notExpired={}",
+                    txnRef, sigValid, callbackSuccess, notExpired);
+
+            if (!sigValid || !callbackSuccess || !notExpired) {
                 // Hủy hoặc thất bại trên VNPay -> KHÔNG tạo order, giữ nguyên giỏ hàng
                 String reason = "24".equals(responseCode) ? "cancelled" : "failed";
-                return FRONTEND_BASE_URL + "/cart?paymentError=" + reason;
+                String detail = !callbackSuccess
+                        ? "vnpay_code_" + responseCode
+                        : (!sigValid ? "invalid_signature" : "session_expired");
+                log.warn("VNPay return rejected for txnRef={}: reason={}, detail={}", txnRef, reason, detail);
+                return frontendBase + "/cart?paymentError=" + reason + "&detail=" + urlEncode(detail);
             }
 
             try {
-                OrderResponse createdOrder = orderService.placeOrderForCustomer(
-                        pending.customerId(), pending.orderRequest());
-                Order order = orderRepository.findByIdForUpdate(createdOrder.getOrderId())
-                        .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+                OrderResponse createdOrder = transactionTemplate.execute(status -> {
+                    OrderResponse orderRes = orderService.placeOrderForCustomer(
+                            pending.customerId(), pending.orderRequest());
+                    Order order = orderRepository.findByIdForUpdate(orderRes.getOrderId())
+                            .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
 
-                Payment payment = Payment.builder()
-                        .order(order)
-                        .transactionReference(txnRef)
-                        .amount(pending.amount())
-                        .receivingAccount(null)
-                        .provider(PaymentProviderType.VNPAY)
-                        .status(PaymentStatus.PENDING)
-                        .expiresAt(pending.expiresAt())
-                        .build();
-                paymentRepository.saveAndFlush(payment);
+                    Payment payment = Payment.builder()
+                            .order(order)
+                            .transactionReference(txnRef)
+                            .amount(pending.amount())
+                            .receivingAccount(null)
+                            .provider(PaymentProviderType.VNPAY)
+                            .status(PaymentStatus.PENDING)
+                            .expiresAt(pending.expiresAt())
+                            .build();
+                    paymentRepository.saveAndFlush(payment);
 
-                reconcileInternal(gateway.normalizeCallback(payload), PaymentProviderType.VNPAY.name());
+                    reconcileInternal(gateway.normalizeCallback(payload), PaymentProviderType.VNPAY.name());
+                    return orderRes;
+                });
+
+                if (createdOrder == null) {
+                    return frontendBase + "/cart?paymentError=failed&detail=order_null";
+                }
 
                 String transactionNo = parameters.getOrDefault("vnp_TransactionNo", "");
                 String bankCode = parameters.getOrDefault("vnp_BankCode", "VNPay");
-                return FRONTEND_BASE_URL + "/payment/result?vnp_status=success"
+                return frontendBase + "/payment/result?vnp_status=success"
                         + "&orderId=" + createdOrder.getOrderId()
                         + "&txnRef=" + urlEncode(txnRef)
                         + "&amount=" + createdOrder.getTotalPrice()
                         + "&transactionNo=" + urlEncode(transactionNo)
                         + "&bankCode=" + urlEncode(bankCode);
             } catch (Exception ex) {
-                log.error("Failed to finalize VNPay checkout for txnRef={}", txnRef, ex);
-                return FRONTEND_BASE_URL + "/cart?paymentError=failed";
+                log.error("Failed to finalize VNPay checkout for txnRef={}: {}", txnRef, ex.getMessage(), ex);
+                String errDetail = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                return frontendBase + "/cart?paymentError=failed&detail=" + urlEncode(errDetail);
             }
+        }
+
+        // Trường hợp trình duyệt gọi lại return URL lần 2 khi payment đã SUCCESS
+        Payment existingPayment = paymentRepository.findByTransactionReference(txnRef).orElse(null);
+        if (existingPayment != null && existingPayment.getStatus() == PaymentStatus.SUCCESS) {
+            return DEFAULT_FRONTEND_URL + "/payment/result?vnp_status=success"
+                    + "&orderId=" + existingPayment.getOrder().getId()
+                    + "&txnRef=" + urlEncode(txnRef)
+                    + "&amount=" + existingPayment.getAmount().intValue();
         }
 
         // Fallback cho giao dịch kiểu cũ (nếu có)
         Map<String, String> ipnResult = handleVnpayIpn(parameters);
         if ("00".equals(ipnResult.get("RspCode")) || "02".equals(ipnResult.get("RspCode"))) {
-            return FRONTEND_BASE_URL + "/payment/result?vnp_status=success&txnRef=" + urlEncode(txnRef);
+            return DEFAULT_FRONTEND_URL + "/payment/result?vnp_status=success&txnRef=" + urlEncode(txnRef);
         }
         String reason = "24".equals(responseCode) ? "cancelled" : "failed";
-        return FRONTEND_BASE_URL + "/cart?paymentError=" + reason;
+        String detail = "pending_not_found_ipn_" + ipnResult.getOrDefault("RspCode", "99");
+        log.warn("VNPay return fallback failed for txnRef={}: {}", txnRef, detail);
+        return DEFAULT_FRONTEND_URL + "/cart?paymentError=" + reason + "&detail=" + urlEncode(detail);
     }
 
     private String urlEncode(String value) {
@@ -344,10 +383,22 @@ public class PaymentServiceImpl implements PaymentService {
         if (fulfillmentService == null) {
             return;
         }
-        try {
-            fulfillmentService.createShipment(orderId);
-        } catch (Exception ex) {
-            log.warn("Auto-create GHN shipment skipped for order {}: {}", orderId, ex.getMessage());
+        Runnable task = () -> {
+            try {
+                fulfillmentService.createShipment(orderId);
+            } catch (Exception ex) {
+                log.warn("Auto-create GHN shipment skipped for order {}: {}", orderId, ex.getMessage());
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    task.run();
+                }
+            });
+        } else {
+            task.run();
         }
     }
 

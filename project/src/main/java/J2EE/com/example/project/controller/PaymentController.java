@@ -1,6 +1,7 @@
 
 package J2EE.com.example.project.controller;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -90,9 +91,11 @@ public class PaymentController {
         @PostMapping("/vnpay/initiate")
         @PreAuthorize("hasRole('User')")
         public ResponseEntity<PaymentQrResponse> initiateVnpayCheckout(
-                        @Valid @RequestBody OrderRequest request) {
-                log.info("Initiating VNPay checkout without creating order yet");
-                return ResponseEntity.ok(paymentService.initiateVnpayCheckout(request));
+                        @Valid @RequestBody OrderRequest request,
+                        HttpServletRequest httpRequest) {
+                String origin = httpRequest.getHeader("Origin");
+                log.info("Initiating VNPay checkout without creating order yet (origin={})", origin);
+                return ResponseEntity.ok(paymentService.initiateVnpayCheckout(request, origin));
         }
 
         @PostMapping("/checkout/confirm")

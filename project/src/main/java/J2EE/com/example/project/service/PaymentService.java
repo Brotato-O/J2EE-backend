@@ -11,7 +11,7 @@ public interface PaymentService {
     void reconcile(PaymentNotificationRequest request);
     PaymentQrResponse createGatewayPayment(Integer orderId, PaymentProviderType provider);
     PaymentQrResponse confirmPayment(Integer orderId);
-    PaymentQrResponse initiateVnpayCheckout(OrderRequest request);
+    PaymentQrResponse initiateVnpayCheckout(OrderRequest request, String frontendOrigin);
     PaymentQrResponse checkoutAndConfirm(OrderRequest request);
     String handleVnpayReturnRedirect(Map<String, String> parameters);
     void reconcileGateway(PaymentProviderType provider, PaymentNotificationRequest request);

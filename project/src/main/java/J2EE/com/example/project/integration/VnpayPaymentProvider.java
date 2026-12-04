@@ -101,10 +101,16 @@ public class VnpayPaymentProvider implements OnlinePaymentProvider {
                 signed.put(key, String.valueOf(value));
             }
         });
-        String query = signed.entrySet().stream()
+        String queryPlus = signed.entrySet().stream()
                 .map(entry -> encode(entry.getKey()) + "=" + encode(entry.getValue()))
                 .reduce((left, right) -> left + "&" + right).orElse("");
-        return hmacSha512(properties.getHashSecret(), query).equalsIgnoreCase(received);
+        if (hmacSha512(properties.getHashSecret(), queryPlus).equalsIgnoreCase(received)) {
+            return true;
+        }
+        String queryPercent20 = signed.entrySet().stream()
+                .map(entry -> entry.getKey() + "=" + encode(entry.getValue()).replace("+", "%20"))
+                .reduce((left, right) -> left + "&" + right).orElse("");
+        return hmacSha512(properties.getHashSecret(), queryPercent20).equalsIgnoreCase(received);
     }
 
     @Override
