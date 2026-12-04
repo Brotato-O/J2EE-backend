@@ -75,6 +75,6 @@ app:
     expiration: ${VNPAY_EXPIRATION:PT15M}
 
 cloudinary:
-  cloud-name: ${CLOUDINARY_CLOUD_NAME:drco3a2qn}
+  cloud-name: ${CLOUDINARY_CLOUD_NAME:qmniujya}
   api-key: ${CLOUDINARY_API_KEY:388365251515474}
   api-secret: ${CLOUDINARY_API_SECRET:pCfQ5YbQOKZ1iEa-iMH4g4zPg0w}
