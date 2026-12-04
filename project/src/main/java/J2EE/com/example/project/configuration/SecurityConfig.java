@@ -68,9 +68,12 @@ public class SecurityConfig {
 
                 CorsConfiguration configuration = new CorsConfiguration();
 
-                // Frontend React
-                configuration.setAllowedOrigins(
-                                List.of("http://localhost:5173", "http://127.0.0.1:5173"));
+                // Frontend React (local & Vercel)
+                configuration.setAllowedOriginPatterns(
+                                List.of(
+                                                "http://localhost:5173",
+                                                "http://127.0.0.1:5173",
+                                                "https://*.vercel.app"));
                 // configuration.setAllowedOriginPatterns(
                 // List.of("*")); // Cho phép tất cả để test Postman
 
