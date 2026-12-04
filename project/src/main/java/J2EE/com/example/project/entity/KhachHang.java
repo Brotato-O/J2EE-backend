@@ -35,6 +35,13 @@ public class KhachHang {
     @Column(name = "trangthai")
     private Integer status;
 
+    @Builder.Default
+    @Column(name = "auth_provider", nullable = false, length = 30)
+    private String authProvider = "LOCAL";
+
+    @Column(name = "google_id")
+    private String googleId;
+
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "vaitro_id", nullable = false)
     private VaiTro vaiTro;
