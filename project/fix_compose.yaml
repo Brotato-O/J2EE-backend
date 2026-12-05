@@ -4,7 +4,7 @@ services:
 		container_name: j2ee-mysql
 		restart: unless-stopped
 		env_file:
-			- .env
+			- ../.env
 		environment:
 			MYSQL_DATABASE: da1
 			MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}

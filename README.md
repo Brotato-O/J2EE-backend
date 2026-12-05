@@ -8,7 +8,7 @@ Tài liệu này mô tả luồng demo đang triển khai trong backend. Dự á
 
 ## 1. Cấu hình môi trường
 
-Cấu hình database, JWT, GHN và VNPay trong `project/.env`.
+Cấu hình database, JWT, GHN và VNPay trong `.env`.
 
 ```properties
 GHN_ENABLED=true
