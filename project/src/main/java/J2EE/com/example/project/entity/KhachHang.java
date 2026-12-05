@@ -36,7 +36,7 @@ public class KhachHang {
     private Integer status;
 
     @Builder.Default
-    @Column(name = "auth_provider", nullable = false, length = 30)
+    @Column(name = "auth_provider", length = 30, columnDefinition = "VARCHAR(30) DEFAULT 'LOCAL'")
     private String authProvider = "LOCAL";
 
     @Column(name = "google_id")
